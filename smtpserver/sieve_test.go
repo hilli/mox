@@ -207,3 +207,71 @@ addheader "X-Mox-Sieve" "applied";
 		t.Fatalf("expected X-Mox-Sieve header in MsgPrefix, got:\n%s", msgs[0].MsgPrefix)
 	}
 }
+
+// A script that fails must not block delivery by default; with FailureMode
+// "tempfail" the recipient gets a temporary error.
+func TestSieveFailureMode(t *testing.T) {
+	const broken = "this is not a sieve script\n"
+
+	deliver := func(ts *testserver) (err error) {
+		ts.run(func(client *smtpclient.Client) {
+			err = client.Deliver(ctxbg, "remote@example.org", "mjl@mox.example", int64(len(sieveMessage)), strings.NewReader(sieveMessage), false, false, false)
+			if err == nil {
+				waitForDelivery(t, ts)
+			}
+		})
+		return err
+	}
+
+	t.Run("keep", func(t *testing.T) {
+		ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), sieveResolver())
+		defer ts.close()
+		enableServerSieve(t)
+		installActiveScript(t, ts.acc, "broken", broken)
+
+		tcheck(t, deliver(ts), "deliver")
+		ts.checkCount("Inbox", 1)
+	})
+
+	t.Run("tempfail", func(t *testing.T) {
+		ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), sieveResolver())
+		defer ts.close()
+		enableServerSieve(t)
+		mox.Conf.Static.Sieve.FailureMode = "tempfail"
+		installActiveScript(t, ts.acc, "broken", broken)
+
+		err := deliver(ts)
+		var cerr smtpclient.Error
+		if !errors.As(err, &cerr) || cerr.Code != smtp.C451LocalErr {
+			t.Fatalf("deliver with failing script: got err %v, want smtp code %d", err, smtp.C451LocalErr)
+		}
+		if n := totalMessageCount(t, ts.acc); n != 0 {
+			t.Fatalf("got %d messages after tempfail, want 0", n)
+		}
+	})
+}
+
+// Flags set with imap4flags must end up on the delivered message.
+func TestSieveFlags(t *testing.T) {
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), sieveResolver())
+	defer ts.close()
+
+	enableServerSieve(t)
+	installActiveScript(t, ts.acc, "flags", `require ["fileinto", "imap4flags"];
+addflag "\\Flagged $label1";
+fileinto :flags "\\Seen" "FilteredBox";
+`)
+
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "remote@example.org", "mjl@mox.example", int64(len(sieveMessage)), strings.NewReader(sieveMessage), false, false, false)
+		tcheck(t, err, "deliver")
+		waitForDelivery(t, ts)
+	})
+
+	ts.checkCount("FilteredBox", 1)
+	m, err := bstore.QueryDB[store.Message](ctxbg, ts.acc.DB).FilterEqual("Expunged", false).Get()
+	tcheck(t, err, "get message")
+	if !m.Flagged || !m.Seen || len(m.Keywords) != 1 || m.Keywords[0] != "$label1" {
+		t.Fatalf("got flags %v keywords %v, want flagged, seen and $label1", m.Flags.Strings(), m.Keywords)
+	}
+}

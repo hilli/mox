@@ -17,7 +17,7 @@ func TestResolveDefault(t *testing.T) {
 	if p.MaxScripts != config.SieveDefaultMaxScripts {
 		t.Fatalf("default MaxScripts mismatch")
 	}
-	if p.FailureMode != "tempfail" {
+	if p.FailureMode != "keep" {
 		t.Fatalf("default FailureMode mismatch")
 	}
 }

@@ -111,15 +111,14 @@ func evalSieveForRecipient(
 	if err != nil {
 		log.Errorx("sieve execution failed", err, slog.String("script", scriptName), slog.String("account", a.d.acc.Name))
 		// Failure mode.
-		switch policy.FailureMode {
-		case "keep":
-			// Fall through with no decision: deliver to a.mailbox.
-			return nil, false
-		default:
-			// tempfail.
+		// Redirects and vacation replies are only sent below, after a successful
+		// run, so a failed script has had no side effects at this point.
+		if policy.FailureMode == "tempfail" {
 			addError(rcpt, smtp.C451LocalErr, smtp.SeSys3Other0, false, "sieve filter error")
 			return &dec, true
 		}
+		// "keep": no decision, deliver to a.mailbox.
+		return nil, false
 	}
 	if dec.ExecutionWarning != "" {
 		log.Warn("sieve execution warning", slog.String("warning", dec.ExecutionWarning))
@@ -169,8 +168,21 @@ func evalSieveForRecipient(
 		return &dec, true
 	}
 
-	// Otherwise return decision so caller can deliver to dec.Mailbox with
-	// possibly modified flags.
+	// Set flags and keywords from imap4flags (addflag/setflag, :flags) on the
+	// message about to be stored. A flag string may hold several flags separated
+	// by spaces (RFC 5232).
+	var l []string
+	for _, f := range dec.Flags {
+		l = append(l, strings.Fields(f)...)
+	}
+	if flags, keywords, err := store.ParseFlagsKeywords(l); err != nil {
+		log.Infox("sieve flags not applied", err, slog.Any("flags", dec.Flags))
+	} else {
+		a.d.m.Flags = a.d.m.Flags.Set(flags, flags)
+		a.d.m.Keywords, _ = store.MergeKeywords(a.d.m.Keywords, keywords)
+	}
+
+	// Otherwise return decision so caller can deliver to dec.Mailbox.
 	return &dec, false
 }
 

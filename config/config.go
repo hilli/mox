@@ -61,7 +61,7 @@ type Sieve struct {
 	AutoCreateMailboxes *bool         `sconf:"optional" sconf-doc:"If set, fileinto to a non-existent mailbox creates the mailbox. Default true."`
 	RunOnDelivery       *bool         `sconf:"optional" sconf-doc:"If set, execute the ManageSieve active script on incoming SMTP delivery. Default true."`
 	RunOnIMAPEvents     *bool         `sconf:"optional" sconf-doc:"If set, execute Sieve scripts selected by IMAP METADATA (/shared/imapsieve/script) on IMAP events (RFC 6785 IMAPSIEVE). Scripts are uploaded with ManageSieve; SETACTIVE is not used for IMAPSIEVE selection. Default false."`
-	FailureMode         string        `sconf:"optional" sconf-doc:"Behaviour when Sieve fails at runtime during delivery: 'tempfail' (return temporary SMTP error, the default) or 'keep' (deliver to the default mailbox)."`
+	FailureMode         string        `sconf:"optional" sconf-doc:"Behaviour when a Sieve script fails to compile or run during delivery: 'keep' (deliver to the mailbox the message would have gone to without a script, the default) or 'tempfail' (return a temporary SMTP error, so the sender retries until the script is fixed)."`
 }
 
 // SRSDefaultMaxAge is the default validity window for a rewritten SRS sender:

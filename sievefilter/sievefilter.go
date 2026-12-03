@@ -33,7 +33,7 @@ type Policy struct {
 	AutoCreateMailboxes bool
 	RunOnDelivery       bool
 	RunOnIMAPEvents     bool
-	FailureMode         string // "tempfail" or "keep".
+	FailureMode         string // "keep" (default) or "tempfail".
 }
 
 // DefaultPolicy returns the default Sieve policy used when no scope sets any
@@ -49,7 +49,7 @@ func DefaultPolicy() Policy {
 		AutoCreateMailboxes: true,
 		RunOnDelivery:       true,
 		RunOnIMAPEvents:     false,
-		FailureMode:         "tempfail",
+		FailureMode:         "keep",
 	}
 }
 
