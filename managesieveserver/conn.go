@@ -59,16 +59,23 @@ type conn struct {
 	account  *store.Account
 	username string
 
-	// For LoginAttempt tracking similar to imapserver.
-	authFailed int
+	remoteIP     net.IP
+	authFailed   int    // Failed authentications on this connection.
+	loginAddress string // Address of the authentication in progress, for the login attempt record.
 }
 
 // serveConn is the entry point per accepted connection.
 func serveConn(listenerName string, cid int64, baseTLSConfig *tls.Config, nc net.Conn, noTLSClientAuth, noRequireSTARTTLS bool) {
 	log := mlog.New("managesieveserver", nil).WithCid(cid)
+	// Like imapserver: non-TCP connections (tests) get a fixed address.
+	remoteIP := net.ParseIP("127.0.0.10")
+	if a, ok := nc.RemoteAddr().(*net.TCPAddr); ok {
+		remoteIP = a.IP
+	}
 	c := &conn{
 		cid:               cid,
 		conn:              nc,
+		remoteIP:          remoteIP,
 		listenerName:      listenerName,
 		log:               log,
 		baseTLSConfig:     baseTLSConfig,
@@ -103,6 +110,15 @@ func serveConn(listenerName string, cid int64, baseTLSConfig *tls.Config, nc net
 		c.bw.Flush()
 		return
 	default:
+	}
+
+	// If remote IP/network resulted in too many authentication failures, refuse to serve.
+	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		metrics.AuthenticationRatelimitedInc("managesieve")
+		c.log.Debug("refusing connection due to many auth failures", slog.Any("remoteip", c.remoteIP))
+		c.writeLine(`BYE "too many auth failures"`)
+		c.bw.Flush()
+		return
 	}
 
 	c.writeGreeting()
@@ -375,6 +391,46 @@ func (c *conn) cmdAuthenticate(t *tokenReader) {
 		}
 	}()
 
+	// The failed-auth limiter is shared with IMAP, submission and the web
+	// interfaces, so failures on any of them count against the same IP.
+	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		metrics.AuthenticationRatelimitedInc("managesieve")
+		c.writeLine(`NO (TRYLATER) "too many auth failures"`)
+		return
+	}
+	failedBefore := c.authFailed
+	c.loginAddress = ""
+	defer func() {
+		var result store.AuthResult
+		if c.state == stateAuth {
+			result = store.AuthSuccess
+			mox.LimiterFailedAuth.Reset(c.remoteIP, time.Now())
+		} else if c.authFailed > failedBefore {
+			// The mechanisms don't report why they failed.
+			result = store.AuthBadCredentials
+			mox.LimiterFailedAuth.Add(c.remoteIP, time.Now(), 1)
+		} else {
+			// Unsupported mechanism or broken connection, nothing was attempted.
+			return
+		}
+		var tlsState *tls.ConnectionState
+		if tc, ok := c.conn.(*tls.Conn); ok {
+			v := tc.ConnectionState()
+			tlsState = &v
+		}
+		localIP, _, _ := net.SplitHostPort(c.conn.LocalAddr().String())
+		store.LoginAttemptAdd(context.Background(), c.log, store.LoginAttempt{
+			AccountName:  c.username, // Only set on success.
+			LoginAddress: c.loginAddress,
+			RemoteIP:     c.remoteIP.String(),
+			LocalIP:      localIP,
+			TLS:          store.LoginAttemptTLS(tlsState),
+			Protocol:     "managesieve",
+			AuthMech:     strings.ToLower(mech),
+			Result:       result,
+		})
+	}()
+
 	switch mech {
 	case "PLAIN":
 		c.authPlain(initialResponse, hadIR)
@@ -462,6 +518,7 @@ func (c *conn) authPlain(initial string, hadIR bool) {
 	authzid := string(parts[0])
 	authcid := string(parts[1])
 	password := string(parts[2])
+	c.loginAddress = authcid
 	if authzid != "" && authzid != authcid {
 		c.writeLine(`NO "cannot assume role"`)
 		c.authFailed++
@@ -512,6 +569,7 @@ func (c *conn) authCRAMMD5() {
 		return
 	}
 	username := parts[0]
+	c.loginAddress = username
 	clientDigest := parts[1]
 	acc, accName, _, err := store.OpenEmail(c.log, username, true)
 	if err != nil {
@@ -617,6 +675,7 @@ func (c *conn) authSCRAM(mech, initial string, hadIR bool) {
 		return
 	}
 	username := ss.Authentication
+	c.loginAddress = username
 	acc, accName, _, err := store.OpenEmail(c.log, username, true)
 	if err != nil {
 		c.writeLine(`NO "Authentication failed"`)

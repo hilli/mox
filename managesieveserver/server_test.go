@@ -299,3 +299,69 @@ func TestPutscriptValidation(t *testing.T) {
 		t.Fatalf("bad script should not be stored: %v", resp)
 	}
 }
+
+// Failed logins must count against the failed-auth limiter shared with the
+// other protocols, and a successful login must reset it.
+func TestAuthRatelimit(t *testing.T) {
+	acc, cleanup := setupServer(t)
+	defer cleanup()
+	mox.LimitersInit()
+	defer mox.LimitersInit() // Don't leave other tests rate limited.
+
+	plain := func(password string) string {
+		return `AUTHENTICATE "PLAIN" "` + base64Encode([]byte("\x00mjl@mox.example\x00"+password)) + `"` + "\r\n"
+	}
+	// attempts does n logins on a new connection and returns the last line of
+	// the greeting and of each response.
+	attempts := func(password string, n int) (greeting string, results []string) {
+		br, w, done := connect(t, acc)
+		defer done()
+		l := readUntilFinal(t, br)
+		greeting = l[len(l)-1]
+		for range n {
+			write(t, w, plain(password))
+			l = readUntilFinal(t, br)
+			results = append(results, l[len(l)-1])
+		}
+		return
+	}
+
+	// The limit is 10 failures per minute. Two per connection stays below the
+	// per-connection slowdown.
+	for range 4 {
+		attempts("wrong", 2)
+	}
+	// 8 failures so far. A successful login still works and resets the count.
+	if _, r := attempts("testtest1234", 1); !strings.HasPrefix(r[0], "OK") {
+		t.Fatalf("login below limit: %v", r)
+	}
+	for range 5 {
+		if _, r := attempts("wrong", 2); !strings.HasPrefix(r[1], `NO "Authentication failed"`) {
+			t.Fatalf("failed login below limit: %v", r)
+		}
+	}
+	// 10 failures: new connections are refused, also with the right password.
+	if g, _ := attempts("testtest1234", 0); !strings.HasPrefix(g, "BYE") {
+		t.Fatalf("greeting after 10 failures: got %q, want BYE", g)
+	}
+}
+
+// The limit also applies to a connection that was opened before it was reached.
+func TestAuthRatelimitOpenConnection(t *testing.T) {
+	acc, cleanup := setupServer(t)
+	defer cleanup()
+	mox.LimitersInit()
+	defer mox.LimitersInit()
+
+	br, w, done := connect(t, acc)
+	defer done()
+	readUntilFinal(t, br)
+
+	mox.LimiterFailedAuth.Add(net.ParseIP("127.0.0.10"), time.Now(), 10)
+
+	write(t, w, `AUTHENTICATE "PLAIN" "`+base64Encode([]byte("\x00mjl@mox.example\x00testtest1234"))+`"`+"\r\n")
+	l := readUntilFinal(t, br)
+	if !strings.HasPrefix(l[len(l)-1], "NO (TRYLATER)") {
+		t.Fatalf("login over limit on open connection: got %v, want NO (TRYLATER)", l)
+	}
+}
