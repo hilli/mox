@@ -846,9 +846,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# Default false. (optional)
 		RunOnIMAPEvents: false
 
-		# Behaviour when Sieve fails at runtime during delivery: 'tempfail' (return
-		# temporary SMTP error, the default) or 'keep' (deliver to the default mailbox).
-		# (optional)
+		# Behaviour when a Sieve script fails to compile or run during delivery: 'keep'
+		# (deliver to the mailbox the message would have gone to without a script, the
+		# default) or 'tempfail' (return a temporary SMTP error, so the sender retries
+		# until the script is fixed). (optional)
 		FailureMode:
 
 	# Sender Rewriting Scheme. When forwarding a message to a third party (e.g. via a
@@ -1172,9 +1173,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				# Default false. (optional)
 				RunOnIMAPEvents: false
 
-				# Behaviour when Sieve fails at runtime during delivery: 'tempfail' (return
-				# temporary SMTP error, the default) or 'keep' (deliver to the default mailbox).
-				# (optional)
+				# Behaviour when a Sieve script fails to compile or run during delivery: 'keep'
+				# (deliver to the mailbox the message would have gone to without a script, the
+				# default) or 'tempfail' (return a temporary SMTP error, so the sender retries
+				# until the script is fixed). (optional)
 				FailureMode:
 
 	# Accounts represent mox users, each with a password and email address(es) to
@@ -1547,9 +1549,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				# Default false. (optional)
 				RunOnIMAPEvents: false
 
-				# Behaviour when Sieve fails at runtime during delivery: 'tempfail' (return
-				# temporary SMTP error, the default) or 'keep' (deliver to the default mailbox).
-				# (optional)
+				# Behaviour when a Sieve script fails to compile or run during delivery: 'keep'
+				# (deliver to the mailbox the message would have gone to without a script, the
+				# default) or 'tempfail' (return a temporary SMTP error, so the sender retries
+				# until the script is fixed). (optional)
 				FailureMode:
 
 	# Redirect all requests from domain (key) to domain (value). Always redirects to

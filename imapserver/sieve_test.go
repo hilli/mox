@@ -13,17 +13,20 @@ import (
 	"github.com/mjl-/mox/store"
 )
 
-// enableIMAPSieve sets the server-wide Sieve policy to Enabled=true and
-// RunOnIMAPEvents=true. Returns a restore function.
-func enableIMAPSieve(t *testing.T) func() {
+// Install the policy after config loading but before the connection starts.
+// Cleanup runs after the deferred tc.close has waited for the server to exit.
+func startIMAPSieve(t *testing.T, runOnIMAPEvents bool) *testconn {
 	t.Helper()
-	prev := mox.Conf.Static.Sieve
-	yes := true
-	mox.Conf.Static.Sieve = &config.Sieve{
-		Enabled:         &yes,
-		RunOnIMAPEvents: &yes,
-	}
-	return func() { mox.Conf.Static.Sieve = prev }
+	return startArgsMore(t, false, true, false, nil, nil, true, true, "mjl", func() error {
+		prev := mox.Conf.Static.Sieve
+		t.Cleanup(func() { mox.Conf.Static.Sieve = prev })
+		yes := true
+		mox.Conf.Static.Sieve = &config.Sieve{
+			Enabled:         &yes,
+			RunOnIMAPEvents: &runOnIMAPEvents,
+		}
+		return nil
+	})
 }
 
 // addManageSieveListener adds a fake listener with ManageSieve enabled so
@@ -104,11 +107,11 @@ func TestIMAPSieveCapabilityAdvertised(t *testing.T) {
 	tc.close()
 
 	// Phase 2: with ManageSieve listener, IMAPSIEVE=sieve://...:4190 must appear.
-	tc = start(t, false)
+	tc = startArgsMore(t, false, true, false, nil, nil, true, true, "mjl", func() error {
+		t.Cleanup(addManageSieveListener(t))
+		return nil
+	})
 	defer tc.close()
-	// start() reloads mox config from disk; install our fake listener after.
-	restore := addManageSieveListener(t)
-	defer restore()
 	tc.transactf("ok", "capability")
 	found := ""
 	for _, u := range tc.lastResponse.Untagged {
@@ -129,11 +132,8 @@ func TestIMAPSieveCapabilityAdvertised(t *testing.T) {
 }
 
 func TestIMAPSieveAppendFileInto(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	// start() reloads mox config; enable Sieve policy afterwards.
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	// Install the script via store API.
@@ -178,11 +178,8 @@ fileinto "Filtered";
 }
 
 func TestIMAPSieveAppendNoScriptIfMetadataMissing(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	// start() reloads mox config; enable Sieve policy afterwards.
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	script := `require ["imapsieve","fileinto"];
@@ -194,9 +191,7 @@ fileinto "Filtered";
 	// No /shared/imapsieve/script anywhere.
 
 	tc.transactf("ok", "append Inbox (\\Seen) {%d+}\r\n%s", len(exampleMsg), exampleMsg)
-
-	// Give any (incorrect) async work a moment.
-	time.Sleep(100 * time.Millisecond)
+	tc.transactf("ok", "noop") // Wait for the post-APPEND hook to finish.
 
 	if got := countMessagesIn(t, tc.account, "Inbox"); got != 1 {
 		t.Fatalf("Inbox: got %d messages, want 1", got)
@@ -211,11 +206,8 @@ fileinto "Filtered";
 }
 
 func TestIMAPSieveAppendEmptyMetadataMeansNoScript(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	// start() reloads mox config; enable Sieve policy afterwards.
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	script := `require ["imapsieve","fileinto"];
@@ -228,8 +220,7 @@ fileinto "Filtered";
 	tc.transactf("ok", `setmetadata Inbox (/shared/imapsieve/script "")`)
 
 	tc.transactf("ok", "append Inbox (\\Seen) {%d+}\r\n%s", len(exampleMsg), exampleMsg)
-
-	time.Sleep(100 * time.Millisecond)
+	tc.transactf("ok", "noop") // Wait for the post-APPEND hook to finish.
 
 	if got := countMessagesIn(t, tc.account, "Filtered"); got != 0 {
 		t.Fatalf("Filtered: got %d messages, want 0 (empty metadata = no script)", got)
@@ -240,11 +231,8 @@ fileinto "Filtered";
 }
 
 func TestIMAPSieveServerLevelMetadataFallback(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	// start() reloads mox config; enable Sieve policy afterwards.
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	script := `require ["imapsieve","fileinto"];
@@ -268,11 +256,8 @@ fileinto "Filtered";
 }
 
 func TestIMAPSieveEnvelopeForbidden(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	// start() reloads mox config; enable Sieve policy afterwards.
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	// envelope tests are forbidden in IMAPSIEVE per RFC 6785 §4.6, and Mox
@@ -285,9 +270,7 @@ if envelope :is "from" "x" { fileinto "X"; }
 	tc.transactf("ok", `setmetadata Inbox (/shared/imapsieve/script "badenv")`)
 
 	tc.transactf("ok", "append Inbox (\\Seen) {%d+}\r\n%s", len(exampleMsg), exampleMsg)
-
-	// Give the (failing) hook time to run.
-	time.Sleep(150 * time.Millisecond)
+	tc.transactf("ok", "noop") // Wait for the post-APPEND hook to finish.
 
 	// Original stays in Inbox unchanged, no fileinto.
 	if got := countMessagesIn(t, tc.account, "X"); got != 0 {
@@ -304,17 +287,8 @@ if envelope :is "from" "x" { fileinto "X"; }
 
 func TestIMAPSieveDisabled(t *testing.T) {
 	// Sieve.Enabled=true but RunOnIMAPEvents=false → IMAPSIEVE must not run.
-	tc := start(t, false)
+	tc := startIMAPSieve(t, false)
 	defer tc.close()
-	// start() reloads config; mutate after.
-	prev := mox.Conf.Static.Sieve
-	defer func() { mox.Conf.Static.Sieve = prev }()
-	yes := true
-	no := false
-	mox.Conf.Static.Sieve = &config.Sieve{
-		Enabled:         &yes,
-		RunOnIMAPEvents: &no,
-	}
 	tc.login("mjl@mox.example", password0)
 
 	script := `require ["imapsieve","fileinto"];
@@ -325,8 +299,7 @@ fileinto "Filtered";
 	tc.transactf("ok", `setmetadata Inbox (/shared/imapsieve/script "appendmove")`)
 
 	tc.transactf("ok", "append Inbox (\\Seen) {%d+}\r\n%s", len(exampleMsg), exampleMsg)
-
-	time.Sleep(100 * time.Millisecond)
+	tc.transactf("ok", "noop") // Wait for the post-APPEND hook to finish.
 
 	if got := countMessagesIn(t, tc.account, "Filtered"); got != 0 {
 		t.Fatalf("Filtered: got %d, want 0 (RunOnIMAPEvents=false should disable IMAPSIEVE)", got)
@@ -342,10 +315,8 @@ fileinto "Filtered";
 // script's own flag/fileinto actions go via the in-Sieve store helpers, not
 // via the IMAP command loop.
 func TestIMAPSieveStoreFlagTrigger(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	// Script: when a FLAG event sets \Flagged, copy the message into "Important".
@@ -377,10 +348,8 @@ if anyof (environment :contains "imap.changedflags" "\\Flagged",
 }
 
 func TestIMAPSieveCopyRemoveSeen(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	script := `require ["imap4flags"];
@@ -410,10 +379,8 @@ keep;
 }
 
 func TestIMAPSieveMoveRemoveSeen(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	script := `require ["imap4flags"];
@@ -447,10 +414,8 @@ keep;
 // installs a flag if missing, but the second invocation (re-entered) is
 // suppressed by the c.inSieve guard.
 func TestIMAPSieveStoreLoopPrevention(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	// Script: any time a FLAG event fires, add \Answered. Without the loop
@@ -478,10 +443,8 @@ addflag "\\Answered";
 // TestIMAPSieveFetchSeenTrigger verifies that a FETCH BODY[] that implicitly
 // sets \Seen triggers the IMAPSIEVE FLAG-cause script.
 func TestIMAPSieveFetchSeenTrigger(t *testing.T) {
-	tc := start(t, false)
+	tc := startIMAPSieve(t, true)
 	defer tc.close()
-	restoreSieve := enableIMAPSieve(t)
-	defer restoreSieve()
 	tc.login("mjl@mox.example", password0)
 
 	// Script: on \Seen, copy into "ReadArchive". Without RFC 3894 :copy,
